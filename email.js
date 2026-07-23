@@ -10,6 +10,11 @@ const getResend = () => {
 
 const FROM_ADDRESS = () => process.env.EMAIL_FROM || 'Stellplatz Buchung <stellplatz@updates.remoterepublic.com>';
 
+// NOTIFICATION_EMAIL überschreibt den Empfänger aller internen Benachrichtigungen
+// (Admin-/Firmen-Mails). Kunden-Mails und die im Vertrag angezeigte Firmen-Adresse
+// bleiben unberührt.
+const NOTIFY_ADDRESS = (fallback) => process.env.NOTIFICATION_EMAIL || fallback;
+
 /**
  * Send booking confirmation to customer
  */
@@ -53,7 +58,8 @@ const sendBookingConfirmation = async (booking) => {
 /**
  * Send notification to admin/company when new booking arrives
  */
-const sendAdminNotification = async (booking, adminEmail) => {
+const sendAdminNotification = async (booking, companyEmail) => {
+  const adminEmail = NOTIFY_ADDRESS(companyEmail);
   if (!adminEmail) return;
 
   try {
@@ -92,8 +98,7 @@ const sendAdminNotification = async (booking, adminEmail) => {
  * Send completed contract with PDF to customer and company
  */
 const sendContractCompleted = async (booking, pdfBuffer, companyEmail) => {
-  const recipients = [booking.email];
-  if (companyEmail) recipients.push(companyEmail);
+  const recipients = [...new Set([booking.email, NOTIFY_ADDRESS(companyEmail)].filter(Boolean))];
 
   try {
     await getResend().emails.send({
@@ -132,7 +137,7 @@ const sendContractCompleted = async (booking, pdfBuffer, companyEmail) => {
  * Send signed cancellation (Nachtrag) to customer and company
  */
 const sendCancellationConfirmation = async (booking, cancellation, pdfBuffer, companyEmail) => {
-  const recipients = [...new Set([booking.email, companyEmail].filter(Boolean))];
+  const recipients = [...new Set([booking.email, NOTIFY_ADDRESS(companyEmail)].filter(Boolean))];
 
   const fmt = (iso) => new Date(iso + 'T00:00:00Z')
     .toLocaleDateString('de-DE', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
