@@ -132,9 +132,16 @@ cp stellplatz.db stellplatz_backup_$(date +%Y%m%d).db
 
 ### Deployment
 
+`npm ci` statt `npm install` (Fix 07.08.2026 — `npm install` schrieb bei jedem
+Deploy Formatrauschen ins Lockfile, weil es Änderungen jenseits des reinen
+Installierens zulässt; `npm ci` installiert exakt nach Lockfile und lässt es
+unangetastet). Node-Version explizit gepinnt (v22.20.0 via nvm), nicht über
+den `default`-Alias, damit ein späteres `nvm alias default` auf eine andere
+Version den Deploy nicht stillschweigend umstellt.
+
 ```bash
 # 1-Liner: Pull + Restart
-ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && cd /opt/str && git checkout -- package-lock.json && git pull origin main && npm install && pm2 restart str'
+ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use 22.20.0 && cd /opt/str && git pull origin main && npm ci && pm2 restart str'
 ```
 
 ### Einzelschritte (bei Problemen)
@@ -143,20 +150,23 @@ ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DI
 # Verbinden
 ssh deploy@labs.remoterepublic.com
 
-# NVM laden (nötig für node/pm2)
-export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+# NVM laden (nötig für node/pm2) und Version pinnen
+export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use 22.20.0
 
 # In App-Verzeichnis
 cd /opt/str
 
-# Lock-File zurücksetzen (bei Konflikten)
+# Lock-File zurücksetzen (nur falls der Server-Stand vom Repo abweicht,
+# z. B. nach einem manuellen npm install auf dem Server — vorher per
+# `git diff package-lock.json` prüfen, ob das wirklich unschädlich ist)
 git checkout -- package-lock.json
 
 # Code aktualisieren
 git pull origin main
 
-# Bei neuen Dependencies
-npm install
+# Dependencies exakt nach Lockfile installieren (schreibt das Lockfile
+# NICHT um — bei neuen Dependencies lokal package-lock.json committen)
+npm ci
 
 # Neustart
 pm2 restart str
