@@ -267,7 +267,6 @@ const checkAndMigrateBookings = () => {
       'owner_user_agent TEXT',
       'invite_token_id INTEGER',
       'idempotency_key TEXT',
-      'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP',
       'cancellation_token TEXT'
     ];
 
