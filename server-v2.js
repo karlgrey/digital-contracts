@@ -17,6 +17,8 @@ const pricing = require('./pricing');
 const mailer = require('./email');
 const cancellation = require('./cancellation');
 const contractLink = require('./contract-link');
+const { useCleanClientIp } = require('./client-ip');
+const { escapeHtml, signatureImg } = require('./html-escape');
 const { renderSVGSignature } = require('./pdf-utils');
 
 const app = express();
@@ -25,6 +27,7 @@ const PORT = process.env.PORT || 3000;
 // Caddy läuft auf demselben Host: X-Forwarded-For nur von localhost glauben.
 // Betrifft req.ip und damit Audit-Log, Unterschriften-IP und Rate-Limits.
 app.set('trust proxy', 'loopback');
+useCleanClientIp(app);
 
 // ==================== MIDDLEWARE ====================
 
@@ -32,12 +35,14 @@ app.set('trust proxy', 'loopback');
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 100, // Limit each IP to 100 requests per windowMs
+  keyGenerator: (req) => req.ip,
   message: 'Too many requests from this IP, please try again later.'
 });
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5, // Limit login attempts
+  keyGenerator: (req) => req.ip,
   message: 'Too many login attempts, please try again later.'
 });
 
@@ -69,6 +74,19 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+// ==================== ERROR HANDLING ====================
+
+const INTERNAL_ERROR = 'Interner Fehler. Bitte versuchen Sie es später erneut.';
+const INVALID_REQUEST = 'Ungültige Anfrage.';
+
+// Nach außen nur die feste Meldung, Details stehen im Journal. Geloggt wird das
+// Routen-Muster statt der Adresse, weil Adressen Zufallscodes enthalten können.
+const sendServerError = (req, res, error) => {
+  console.error(`[ERROR] ${req.method} ${req.route?.path || '(keine Route)'}:`, error);
+  if (res.headersSent) return;
+  res.status(500).json({ success: false, error: INTERNAL_ERROR });
+};
 
 // ==================== ROUTES ====================
 
@@ -129,9 +147,10 @@ app.get('/healthz', (req, res) => {
       uptime: process.uptime()
     });
   } catch (error) {
+    console.error('[ERROR] GET /healthz:', error);
     res.status(500).json({
       status: 'error',
-      error: error.message
+      error: INTERNAL_ERROR
     });
   }
 });
@@ -148,18 +167,19 @@ app.post('/api/admin/auth/logout', auth.requireAuth, (req, res) => {
 
 // ==================== PUBLIC API ====================
 
-// GET all Locations
+// GET all Locations (öffentlich: feste Spaltenliste, nie access_code)
 app.get('/api/locations', (req, res) => {
   try {
     const locations = db.prepare(`
-      SELECT l.*, c.name as company_name
+      SELECT l.id, l.name, l.address, l.building_specification, l.category,
+             l.company_id, c.name as company_name
       FROM locations l
       LEFT JOIN companies c ON l.company_id = c.id
       ORDER BY l.name
     `).all();
     res.json(locations);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -194,7 +214,7 @@ app.get('/api/pricing/:locationId', validators.locationIdParam, (req, res) => {
 
     res.json(pricingData);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -218,7 +238,7 @@ app.get('/api/availability', (req, res) => {
       }))
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -500,7 +520,7 @@ app.post('/api/bookings', validators.createBooking, (req, res) => {
     );
 
     // Get client IP and user agent (ensure strings)
-    const clientIp = String(req.ip || req.connection?.remoteAddress || 'unknown');
+    const clientIp = req.ip;
     const userAgent = String(req.get('user-agent') || 'unknown');
 
     // Insert booking
@@ -589,11 +609,10 @@ app.post('/api/bookings', validators.createBooking, (req, res) => {
       mailer.sendAdminNotification(bookingData, company.email);
     }
   } catch (error) {
-    console.error('Booking error:', error);
     if (error.message === 'NO_PRICE_RULE') {
       res.status(400).json({ success: false, error: 'No pricing available for selected options' });
     } else {
-      res.status(500).json({ success: false, error: error.message });
+      sendServerError(req, res, error);
     }
   }
 });
@@ -695,13 +714,17 @@ const sendContractPreview = (getBookingId) => (req, res) => {
       discount_amount: booking.discount_amount > 0 ? booking.discount_amount.toFixed(2) : null,
       caution: booking.caution.toFixed(2),
       contract_date: new Date().toLocaleDateString('de-DE', { day: '2-digit', month: 'long', year: 'numeric' }),
-      base_url: process.env.BASE_URL || 'https://str.remoterepublic.com',
-      customer_signature: booking.customer_signature_svg || '(Nicht unterschrieben)',
-      owner_signature: booking.owner_signature_svg || '(Nicht unterschrieben)'
+      base_url: process.env.BASE_URL || 'https://str.remoterepublic.com'
     };
 
+    // Alle Werte als Text einsetzen, nur die Unterschriften sind eigenes Markup
+    const htmlData = Object.fromEntries(Object.entries(templateData)
+      .map(([key, value]) => [key, value && escapeHtml(value)]));
+    htmlData.customer_signature = booking.customer_signature_svg ? signatureImg(booking.customer_signature_svg) : '(Nicht unterschrieben)';
+    htmlData.owner_signature = booking.owner_signature_svg ? signatureImg(booking.owner_signature_svg) : '(Nicht unterschrieben)';
+
     // Render template
-    const renderedBody = pricing.renderTemplate(booking.template_body, templateData);
+    const renderedBody = pricing.renderTemplate(booking.template_body, htmlData);
 
     // Convert markdown to HTML (simple conversion)
     let html = renderedBody
@@ -780,6 +803,9 @@ const sendContractPreview = (getBookingId) => (req, res) => {
             margin: 10px 0;
             min-height: 60px;
         }
+        .signature-image img {
+            max-width: 100%;
+        }
         .status-badge {
             display: inline-block;
             padding: 6px 12px;
@@ -804,13 +830,13 @@ const sendContractPreview = (getBookingId) => (req, res) => {
 
         <div class="signature-box">
             <h3>Kundenunterschrift:</h3>
-            <div class="signature-image">${booking.customer_signature_svg || '<p>(Ausstehend)</p>'}</div>
+            <div class="signature-image">${booking.customer_signature_svg ? signatureImg(booking.customer_signature_svg) : '<p>(Ausstehend)</p>'}</div>
             <small>${booking.customer_signature_date ? new Date(booking.customer_signature_date).toLocaleDateString('de-DE') : ''}</small>
         </div>
 
         <div class="signature-box">
             <h3>Vermieterunterschrift:</h3>
-            <div class="signature-image">${booking.owner_signature_svg || '<p>(Ausstehend)</p>'}</div>
+            <div class="signature-image">${booking.owner_signature_svg ? signatureImg(booking.owner_signature_svg) : '<p>(Ausstehend)</p>'}</div>
             <small>${booking.owner_signature_date ? new Date(booking.owner_signature_date).toLocaleDateString('de-DE') : ''}</small>
         </div>
 
@@ -818,7 +844,7 @@ const sendContractPreview = (getBookingId) => (req, res) => {
         ${booking.status === 'completed' ? '<div class="status-badge status-completed">✓ Vollständig unterzeichnet</div>' : ''}
 
         <div class="footer">
-            Contract ID: ${booking.id} | Template: ${booking.template_name} v${booking.template_version} | Terms Hash: ${booking.terms_hash?.substring(0, 16)}...
+            Contract ID: ${booking.id} | Template: ${escapeHtml(booking.template_name)} v${booking.template_version} | Terms Hash: ${booking.terms_hash?.substring(0, 16)}...
         </div>
     </div>
 </body>
@@ -890,7 +916,7 @@ app.get('/api/admin/dashboard', auth.requireAuth, (req, res) => {
 
     res.json({ stats, recentBookings });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -934,7 +960,7 @@ app.get('/api/admin/bookings', auth.requireAuth, validators.bookingFilters, (req
     const bookings = db.prepare(query).all(...params);
     res.json(bookings);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -998,7 +1024,7 @@ app.get('/api/admin/bookings/export.csv', auth.requireAuth, (req, res) => {
     // Log audit
     auth.logAudit(db, req.user.role, 'bookings_exported', 'booking', null, null, req.ip, req.get('user-agent'));
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1014,7 +1040,7 @@ app.post('/api/admin/bookings/:bookingId/sign-owner', auth.requireAuth, validato
       return res.status(400).json({ success: false, error: sigValidation.error });
     }
 
-    const clientIp = String(req.ip || req.connection?.remoteAddress || 'unknown');
+    const clientIp = req.ip;
     const userAgent = String(req.get('user-agent') || 'unknown');
 
     const stmt = db.prepare(`
@@ -1052,7 +1078,7 @@ app.post('/api/admin/bookings/:bookingId/sign-owner', auth.requireAuth, validato
       console.error('Error sending contract email:', emailError);
     }
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1073,7 +1099,7 @@ app.delete('/api/admin/bookings/:bookingId', auth.requireAuth, validators.bookin
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1084,7 +1110,7 @@ app.get('/api/admin/companies', auth.requireAuth, (req, res) => {
     const companies = db.prepare('SELECT * FROM companies ORDER BY name').all();
     res.json(companies);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1096,7 +1122,7 @@ app.get('/api/admin/companies/:id', auth.requireAuth, validators.idParam, (req, 
     }
     res.json(company);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1116,7 +1142,7 @@ app.post('/api/admin/companies', auth.requireAuth, validators.createCompany, (re
     if (error.message.includes('UNIQUE constraint')) {
       res.status(400).json({ error: 'Company name already exists' });
     } else {
-      res.status(500).json({ error: error.message });
+      sendServerError(req, res, error);
     }
   }
 });
@@ -1140,7 +1166,11 @@ app.put('/api/admin/companies/:id', auth.requireAuth, validators.idParam, valida
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    if (error.message.includes('UNIQUE constraint')) {
+      res.status(400).json({ error: 'Company name already exists' });
+    } else {
+      sendServerError(req, res, error);
+    }
   }
 });
 
@@ -1176,7 +1206,7 @@ app.delete('/api/admin/companies/:id', auth.requireAuth, validators.idParam, (re
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1192,7 +1222,7 @@ app.get('/api/admin/locations', auth.requireAuth, (req, res) => {
     `).all();
     res.json(locations);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1210,7 +1240,7 @@ app.get('/api/admin/locations/:id', auth.requireAuth, validators.idParam, (req, 
     }
     res.json(location);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1227,7 +1257,7 @@ app.post('/api/admin/locations', auth.requireAuth, validators.createLocation, (r
 
     res.json({ success: true, id: result.lastInsertRowid });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1249,7 +1279,7 @@ app.put('/api/admin/locations/:id', auth.requireAuth, validators.idParam, valida
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1281,7 +1311,7 @@ app.delete('/api/admin/locations/:id', auth.requireAuth, validators.idParam, (re
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1316,7 +1346,7 @@ app.get('/api/admin/pricing/config', auth.requireAuth, (req, res) => {
       price_table: priceTable
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1335,7 +1365,7 @@ app.put('/api/admin/pricing/config', auth.requireAuth, (req, res) => {
 
     res.json({ success: true, base_price: parseFloat(base_price) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1352,7 +1382,7 @@ app.get('/api/admin/pricing/overrides', auth.requireAuth, (req, res) => {
     `).all();
     res.json(overrides);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1369,7 +1399,7 @@ app.post('/api/admin/pricing/overrides', auth.requireAuth, validators.createPric
 
     res.json({ success: true, id: result.lastInsertRowid });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1385,7 +1415,7 @@ app.delete('/api/admin/pricing/overrides/:id', auth.requireAuth, validators.idPa
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1401,7 +1431,7 @@ app.get('/api/admin/discounts', auth.requireAuth, (req, res) => {
     `).all();
     res.json(discounts);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1421,7 +1451,7 @@ app.post('/api/admin/discounts', auth.requireAuth, validators.createDiscount, (r
     if (error.message.includes('UNIQUE constraint')) {
       res.status(400).json({ error: 'Discount code already exists' });
     } else {
-      res.status(500).json({ error: error.message });
+      sendServerError(req, res, error);
     }
   }
 });
@@ -1441,7 +1471,7 @@ app.put('/api/admin/discounts/:id/toggle', auth.requireAuth, validators.idParam,
 
     res.json({ success: true, is_active: newState });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1457,7 +1487,7 @@ app.delete('/api/admin/discounts/:id', auth.requireAuth, validators.idParam, (re
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1473,7 +1503,7 @@ app.get('/api/admin/blackouts', auth.requireAuth, (req, res) => {
     `).all();
     res.json(blackouts);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1490,7 +1520,7 @@ app.post('/api/admin/blackouts', auth.requireAuth, validators.createBlackout, (r
 
     res.json({ success: true, id: result.lastInsertRowid });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1506,7 +1536,7 @@ app.delete('/api/admin/blackouts/:id', auth.requireAuth, validators.idParam, (re
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1517,7 +1547,7 @@ app.get('/api/admin/templates', auth.requireAuth, (req, res) => {
     const templates = db.prepare('SELECT * FROM contract_templates ORDER BY scope_type, version DESC').all();
     res.json(templates);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1538,7 +1568,7 @@ app.post('/api/admin/templates', auth.requireAuth, validators.createTemplate, (r
 
     res.json({ success: true, id: result.lastInsertRowid, version: nextVersion });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1564,7 +1594,7 @@ app.put('/api/admin/templates/:id/activate', auth.requireAuth, validators.idPara
 
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1594,7 +1624,7 @@ app.post('/api/admin/invite-tokens', auth.requireAuth, validators.createInviteTo
 
     res.json({ success: true, id: result.lastInsertRowid, token, inviteUrl, expiresAt });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1618,7 +1648,7 @@ app.get('/api/invite/:token', (req, res) => {
       prefill_email: invite.prefill_email
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1647,7 +1677,7 @@ app.post('/api/cancellation/:token/verify', validators.verifyCancellation, (req,
       effectiveDate
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1669,7 +1699,7 @@ app.post('/api/cancellation/:token/submit', validators.submitCancellation, (req,
 
     const today = new Date().toISOString().slice(0, 10);
     const effectiveDate = cancellation.calculateEffectiveDate(today, booking.end_date);
-    const clientIp = String(req.ip || req.connection?.remoteAddress || 'unknown');
+    const clientIp = req.ip;
     const userAgent = String(req.get('user-agent') || 'unknown');
 
     cancellation.createCancellation(db, {
@@ -1685,7 +1715,7 @@ app.post('/api/cancellation/:token/submit', validators.submitCancellation, (req,
       .then(({ pdfBuffer, booking: b, cancellation: c }) => mailer.sendCancellationConfirmation(b, c, pdfBuffer, b.company_email))
       .catch(err => console.error('Error sending cancellation email:', err));
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1708,7 +1738,7 @@ app.post('/api/admin/bookings/:bookingId/cancel', auth.requireAuth, validators.o
 
     const today = new Date().toISOString().slice(0, 10);
     const effectiveDate = cancellation.calculateEffectiveDate(today, booking.end_date);
-    const clientIp = String(req.ip || req.connection?.remoteAddress || 'unknown');
+    const clientIp = req.ip;
     const userAgent = String(req.get('user-agent') || 'unknown');
 
     cancellation.createCancellation(db, {
@@ -1724,7 +1754,7 @@ app.post('/api/admin/bookings/:bookingId/cancel', auth.requireAuth, validators.o
       .then(({ pdfBuffer, booking: b, cancellation: c }) => mailer.sendCancellationConfirmation(b, c, pdfBuffer, b.company_email))
       .catch(err => console.error('Error sending cancellation email:', err));
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sendServerError(req, res, error);
   }
 });
 
@@ -1744,8 +1774,19 @@ app.get('/api/admin/audit-log', auth.requireAuth, (req, res) => {
 
     res.json({ logs, total, limit, offset });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sendServerError(req, res, error);
   }
+});
+
+// ==================== FALLBACK ERROR HANDLER ====================
+
+// Fehler vor oder außerhalb der Routen, z. B. kaputtes JSON im Body (sonst antwortet Express mit Details)
+app.use((error, req, res, next) => {
+  const status = error.status || error.statusCode;
+  if (res.headersSent || !(status >= 400 && status < 500)) return sendServerError(req, res, error);
+  // Nur die Fehlerart loggen: error.message kann Teile des Bodys oder der Adresse enthalten
+  console.warn(`[WARN] ${req.method} ${status}: ${error.type || error.name}`);
+  res.status(status).json({ success: false, error: INVALID_REQUEST });
 });
 
 // ==================== CLEANUP TASK ====================
@@ -1777,6 +1818,11 @@ const cleanupTempFiles = () => {
 
 // Run cleanup daily
 setInterval(cleanupTempFiles, 24 * 60 * 60 * 1000);
+
+// Löschfrist für technische Logdaten (public/datenschutz.html): beim Start und täglich
+const clearOldAuditClientData = () => auth.clearOldAuditClientData(db);
+clearOldAuditClientData();
+setInterval(clearOldAuditClientData, 24 * 60 * 60 * 1000);
 
 // ==================== INIT & START ====================
 

@@ -695,6 +695,12 @@
         let editingCompanyId = null;
         let editingLocationId = null;
 
+        // Werte aus der Datenbank (auch Kundeneingaben) als Text einsetzen, nie als HTML
+        function esc(value) {
+            const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+            return String(value ?? '').replace(/[&<>"']/g, c => entities[c]);
+        }
+
         // Check if already logged in
         if (adminToken) {
             document.getElementById('loginSection').style.display = 'none';
@@ -765,19 +771,19 @@
                 const statsHtml = `
                     <div class="stat-box">
                         <div class="stat-label">Gesamt Buchungen</div>
-                        <div class="stat-value">${data.stats.totalBookings}</div>
+                        <div class="stat-value">${esc(data.stats.totalBookings)}</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label">Warten auf Unterschrift (Kunde)</div>
-                        <div class="stat-value">${data.stats.pendingCustomerSignature}</div>
+                        <div class="stat-value">${esc(data.stats.pendingCustomerSignature)}</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label">Warten auf Unterschrift (Vermieter)</div>
-                        <div class="stat-value">${data.stats.pendingOwnerSignature}</div>
+                        <div class="stat-value">${esc(data.stats.pendingOwnerSignature)}</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label">Abgeschlossen</div>
-                        <div class="stat-value">${data.stats.completed}</div>
+                        <div class="stat-value">${esc(data.stats.completed)}</div>
                     </div>
                 `;
                 
@@ -815,27 +821,27 @@
                     
                     const row = document.createElement('tr');
                     row.innerHTML = `
-                        <td>#${booking.id}</td>
-                        <td>${booking.first_name} ${booking.last_name}</td>
-                        <td>${booking.location_name}</td>
-                        <td>${booking.vehicle_label || '-'}</td>
+                        <td>#${esc(booking.id)}</td>
+                        <td>${esc(booking.first_name)} ${esc(booking.last_name)}</td>
+                        <td>${esc(booking.location_name)}</td>
+                        <td>${esc(booking.vehicle_label || '-')}</td>
                         <td><span class="status-badge ${statusClass}">${statusLabel}</span></td>
                         <td>
                             ${booking.status === 'pending_owner_signature' ? `
-                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
-                                <button class="action-btn" onclick="openSignatureModal(${booking.id})">Unterschreiben</button>
+                                <button class="action-btn" onclick="viewContractPreview('${esc(booking.contract_token)}')">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="openSignatureModal(${esc(booking.id)})">Unterschreiben</button>
                             ` : ''}
                             ${booking.status === 'completed' ? `
-                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
-                                <button class="action-btn" onclick="downloadContract('${booking.contract_token}')">PDF herunterladen</button>
-                                <button class="action-btn" onclick="openCancelModal(${booking.id})" style="background:#e67e22;">Vertrag kündigen</button>
+                                <button class="action-btn" onclick="viewContractPreview('${esc(booking.contract_token)}')">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="downloadContract('${esc(booking.contract_token)}')">PDF herunterladen</button>
+                                <button class="action-btn" onclick="openCancelModal(${esc(booking.id)})" style="background:#e67e22;">Vertrag kündigen</button>
                             ` : ''}
                             ${booking.status === 'terminated' ? `
-                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
-                                <button class="action-btn" onclick="downloadContract('${booking.contract_token}')">PDF herunterladen</button>
+                                <button class="action-btn" onclick="viewContractPreview('${esc(booking.contract_token)}')">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="downloadContract('${esc(booking.contract_token)}')">PDF herunterladen</button>
                             ` : ''}
-                            <button class="action-btn" onclick="copyContractLink('${booking.contract_token}')">Vertragslink kopieren</button>
-                            <button class="action-btn" onclick="deleteBooking(${booking.id})" style="background:#ff6b6b;">Löschen</button>
+                            <button class="action-btn" onclick="copyContractLink('${esc(booking.contract_token)}')">Vertragslink kopieren</button>
+                            <button class="action-btn" onclick="deleteBooking(${esc(booking.id)})" style="background:#ff6b6b;">Löschen</button>
                         </td>
                     `;
                     tbody.appendChild(row);
@@ -1096,13 +1102,13 @@
 
                 tbody.innerHTML = companies.map(company => `
                     <tr>
-                        <td>${company.id}</td>
-                        <td>${company.name}</td>
-                        <td>${company.street} ${company.house_number}, ${company.postal_code} ${company.city}</td>
-                        <td>${company.vat_id || '-'}</td>
+                        <td>${esc(company.id)}</td>
+                        <td>${esc(company.name)}</td>
+                        <td>${esc(company.street)} ${esc(company.house_number)}, ${esc(company.postal_code)} ${esc(company.city)}</td>
+                        <td>${esc(company.vat_id || '-')}</td>
                         <td>
-                            <button class="btn-edit" onclick="editCompany(${company.id})">Bearbeiten</button>
-                            <button class="btn-delete" onclick="deleteCompany(${company.id})">Löschen</button>
+                            <button class="btn-edit" onclick="editCompany(${esc(company.id)})">Bearbeiten</button>
+                            <button class="btn-delete" onclick="deleteCompany(${esc(company.id)})">Löschen</button>
                         </td>
                     </tr>
                 `).join('');
@@ -1275,16 +1281,16 @@
 
                 tbody.innerHTML = locations.map(location => `
                     <tr>
-                        <td>${location.id}</td>
-                        <td>${location.name}</td>
-                        <td>${location.address}</td>
-                        <td>${location.building_specification || '-'}</td>
-                        <td>${categoryLabels[location.category] || location.category}</td>
-                        <td>${location.company_name || '-'}</td>
+                        <td>${esc(location.id)}</td>
+                        <td>${esc(location.name)}</td>
+                        <td>${esc(location.address)}</td>
+                        <td>${esc(location.building_specification || '-')}</td>
+                        <td>${esc(categoryLabels[location.category] || location.category)}</td>
+                        <td>${esc(location.company_name || '-')}</td>
                         <td>
-                            <button class="btn-edit" onclick="copyBookingLink(${location.id})" style="background: #4CAF50;">🔗 Link kopieren</button>
-                            <button class="btn-edit" onclick="editLocation(${location.id})">Bearbeiten</button>
-                            <button class="btn-delete" onclick="deleteLocation(${location.id})">Löschen</button>
+                            <button class="btn-edit" onclick="copyBookingLink(${esc(location.id)})" style="background: #4CAF50;">🔗 Link kopieren</button>
+                            <button class="btn-edit" onclick="editLocation(${esc(location.id)})">Bearbeiten</button>
+                            <button class="btn-delete" onclick="deleteLocation(${esc(location.id)})">Löschen</button>
                         </td>
                     </tr>
                 `).join('');
@@ -1503,8 +1509,8 @@
 
                 tbody.innerHTML = config.price_table.map(row => `
                     <tr>
-                        <td>${row.vehicle_label}</td>
-                        <td>${row.max_length}m</td>
+                        <td>${esc(row.vehicle_label)}</td>
+                        <td>${esc(row.max_length)}m</td>
                         <td><strong>${row.indoor.toFixed(2)} €</strong></td>
                         <td>${row.covered.toFixed(2)} €</td>
                         <td>${row.outside.toFixed(2)} €</td>

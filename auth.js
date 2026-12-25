@@ -57,7 +57,7 @@ const loginHandler = (req, res, db) => {
 
   if (token !== ADMIN_TOKEN) {
     // Log failed attempt
-    logAudit(db, 'system', 'login_failed', 'admin', null, { ip: req.ip }, req.ip, req.get('user-agent'));
+    logAudit(db, 'system', 'login_failed', 'admin', null, null, req.ip, req.get('user-agent'));
     return res.status(401).json({ error: 'Invalid credentials' });
   }
 
@@ -109,11 +109,34 @@ const logAudit = (db, actor, action, entityType, entityId, metadata, ipAddress, 
   }
 };
 
+const AUDIT_CLIENT_DATA_DAYS = 30;
+
+// Leert IP und Browser-Kennung in alten Audit-Einträgen, der Eintrag selbst bleibt.
+// Frühere login_failed-Einträge tragen die IP zusätzlich in metadata.ip.
+// Die Unterschriften-IP an Buchung und Kündigung ist Vertragsbeleg und bleibt unberührt.
+const clearOldAuditClientData = (db) => {
+  try {
+    const { changes } = db.prepare(`
+      UPDATE audit_log
+      SET ip_address = NULL,
+          user_agent = NULL,
+          metadata = CASE WHEN action = 'login_failed' THEN NULL ELSE metadata END
+      WHERE created_at < datetime('now', ?)
+        AND (ip_address IS NOT NULL OR user_agent IS NOT NULL
+             OR (action = 'login_failed' AND metadata IS NOT NULL))
+    `).run(`-${AUDIT_CLIENT_DATA_DAYS} days`);
+    if (changes > 0) console.log(`✓ Audit-Log: IP und Browser-Kennung in ${changes} alten Einträgen geleert`);
+  } catch (error) {
+    console.error('Audit cleanup error:', error);
+  }
+};
+
 module.exports = {
   generateToken,
   verifyToken,
   requireAuth,
   loginHandler,
   logoutHandler,
-  logAudit
+  logAudit,
+  clearOldAuditClientData
 };
