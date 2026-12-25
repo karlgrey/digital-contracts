@@ -1,98 +1,24 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const net = require('net');
 const path = require('path');
-const { spawn } = require('child_process');
-const Database = require('better-sqlite3');
 const contractLink = require('../contract-link');
+const { AppServer, ADMIN_TOKEN, ROOT } = require('../test-support/app-server');
 
-// server-v2.js startet beim require() sofort und oeffnet <eigenes Verzeichnis>/stellplatz.db.
-// Darum laeuft eine Kopie der App als eigener Prozess in einem Temp-Verzeichnis unter test/.
-const ADMIN_TOKEN = 'test-admin-token';
-const ROOT = path.join(__dirname, '..');
-let dir, child, base, db, booking, output = '';
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.on('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port } = srv.address();
-    srv.close(() => resolve(port));
-  });
-});
-
-const SIGNATURE = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><path d="${
-  Array.from({ length: 30 }, (_, i) => `${i ? 'L' : 'M'} ${10 + i * 8} ${20 + (i % 5) * 12}`).join(' ')
-}" stroke="#000"/></svg>`;
-
-const get = (url, headers = {}) => fetch(base + url, { headers, redirect: 'manual' });
+const server = new AppServer();
+const get = (url, headers) => server.get(url, headers);
+const lastAudit = (action) => server.lastAudit(action);
 const admin = { Authorization: `Bearer ${ADMIN_TOKEN}` };
-const lastAudit = (action) =>
-  db.prepare('SELECT * FROM audit_log WHERE action = ? ORDER BY id DESC LIMIT 1').get(action);
+let db, booking;
 
 before(async () => {
-  dir = fs.mkdtempSync(path.join(__dirname, '.tmp-server-'));
-  for (const file of fs.readdirSync(ROOT).filter(f => f.endsWith('.js'))) {
-    fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
-  }
-  fs.mkdirSync(path.join(dir, 'public'));
-
-  const port = await freePort();
-  base = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, ['server-v2.js'], {
-    cwd: dir,
-    env: {
-      PATH: process.env.PATH, PORT: String(port), ADMIN_TOKEN, JWT_SECRET: 'test-secret',
-      BASE_URL: 'https://str.example.invalid',
-      // Resend zeigt ins Leere: der Test verschickt keine Mails
-      RESEND_API_KEY: 're_test', RESEND_BASE_URL: 'http://127.0.0.1:1'
-    }
-  });
-  child.stdout.on('data', d => { output += d; });
-  child.stderr.on('data', d => { output += d; });
-
-  const deadline = Date.now() + 15000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/healthz`)).ok) break;
-    } catch { /* Server startet noch */ }
-    if (Date.now() > deadline) throw new Error(`Server startet nicht:\n${output}`);
-    await new Promise(r => setTimeout(r, 50));
-  }
-
-  db = new Database(path.join(dir, 'stellplatz.db'));
-  const companyId = db.prepare(`INSERT INTO companies (name, street, house_number, postal_code, city)
-    VALUES ('Testfirma', 'Weg', '1', '12345', 'Ort')`).run().lastInsertRowid;
-  const locationId = db.prepare(`INSERT INTO locations (name, address, category, company_id)
-    VALUES ('Testplatz', 'Weg 1', 'outside', ?)`).run(companyId).lastInsertRowid;
-  const vehicleTypeId = db.prepare('SELECT id FROM vehicle_types LIMIT 1').get().id;
-
-  // Buchung ueber die echte Route anlegen: nur so ist belegt, dass sie einen Token vergibt
-  const res = await fetch(`${base}/api/bookings`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      locationId, vehicleTypeId, category: 'outside', firstName: 'Erika', lastName: 'Mustermann',
-      address: 'Musterweg 1', email: 'erika@example.invalid',
-      startDate: '2027-01-01', endDate: '2027-12-31',
-      customerSignatureImage: 'x', customerSignatureSVG: SIGNATURE, billingCycle: 'monthly'
-    })
-  });
-  const body = await res.json();
-  assert.strictEqual(body.success, true, JSON.stringify(body));
-  booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(body.bookingId);
+  await server.start();
+  db = server.db;
+  // Buchung ueber die echte Route: nur so ist belegt, dass sie einen Token vergibt
+  booking = await server.book(server.addLocation());
 });
 
-after(async () => {
-  if (db) db.close();
-  if (child && child.exitCode === null) {
-    const exited = new Promise(r => child.once('exit', r));
-    child.kill();
-    await exited;
-  }
-  if (dir) fs.rmSync(dir, { recursive: true, force: true });
-});
+after(() => server.cleanup());
 
 test('neue Buchung bekommt einen contract_token (32 Byte Hex), getrennt vom Kuendigungs-Token', () => {
   assert.match(booking.contract_token, /^[0-9a-f]{64}$/);

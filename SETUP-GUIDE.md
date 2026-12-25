@@ -28,7 +28,9 @@ rent-it-digital/
 ├── database-v2.js        # SQLite Schema, Migrationen, Default-Template
 ├── pricing.js            # Preisformel, Template-Engine, Rabatte, Kaution
 ├── validation.js         # Express-Validator Middleware
-├── auth.js               # JWT Auth + Audit-Logging
+├── auth.js               # JWT Auth, Audit-Logging, 30-Tage-Löschfrist für IPs im Audit-Log
+├── client-ip.js          # Besucher-IP ohne Port (req.ip)
+├── html-escape.js        # Werte für HTML-Ausgaben maskieren, Unterschrift als Bild
 ├── email.js              # E-Mail-Versand via Resend (Bestätigung, Admin, Vertrag-PDF)
 ├── config.js             # Fahrzeugtypen-Konfiguration
 ├── .env                  # Umgebungsvariablen (RESEND_API_KEY, JWT_SECRET)
@@ -124,7 +126,7 @@ cp stellplatz.db stellplatz_backup_$(date +%Y%m%d).db
 | **Host** | labs.remoterepublic.com |
 | **User** | deploy |
 | **App-Pfad** | /opt/str |
-| **PM2-Prozess** | str |
+| **Dienst** | systemd-Unit `str` |
 | **Port** | 3007 |
 | **URL** | https://str.remoterepublic.com |
 | **Git Remote** | github.com:karlgrey/digital-contracts.git |
@@ -141,7 +143,7 @@ Version den Deploy nicht stillschweigend umstellt.
 
 ```bash
 # 1-Liner: Pull + Restart
-ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use 22.20.0 && cd /opt/str && git pull origin main && npm ci && pm2 restart str'
+ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use 22.20.0 && cd /opt/str && git pull origin main && npm ci && sudo -n systemctl restart str'
 ```
 
 ### Einzelschritte (bei Problemen)
@@ -150,7 +152,7 @@ ssh deploy@labs.remoterepublic.com 'export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DI
 # Verbinden
 ssh deploy@labs.remoterepublic.com
 
-# NVM laden (nötig für node/pm2) und Version pinnen
+# NVM laden (nötig für node/npm) und Version pinnen
 export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use 22.20.0
 
 # In App-Verzeichnis
@@ -169,23 +171,20 @@ git pull origin main
 npm ci
 
 # Neustart
-pm2 restart str
+sudo -n systemctl restart str
 
 # Status prüfen
-pm2 list
-pm2 logs str --lines 20 --nostream
+systemctl status str
+journalctl -u str -n 20 --no-pager
 ```
 
-### PM2-Befehle
+### Dienst-Befehle (systemd)
 
 ```bash
-pm2 list                    # Alle Prozesse anzeigen
-pm2 logs str --lines 50     # Live-Logs
-pm2 logs str --nostream     # Letzter Log-Output
-pm2 flush str               # Logs leeren
-pm2 restart str             # Neustart
-pm2 stop str                # Stoppen
-pm2 describe str            # Details (Pfad, PID, Uptime, etc.)
+systemctl status str              # Zustand, PID, Laufzeit
+journalctl -u str -n 50           # Letzte Log-Zeilen
+journalctl -u str -f              # Live-Logs
+sudo -n systemctl restart str     # Neustart
 ```
 
 ### Datenbank-Backup (Server)
@@ -214,7 +213,7 @@ Oder im Admin-Panel unter Vertragsvorlagen bearbeiten.
 ### Public
 | Methode | Endpoint | Beschreibung |
 |---|---|---|
-| GET | /api/locations | Alle Standorte |
+| GET | /api/locations | Alle Standorte (ohne Zugangscode, der steht nur im Admin und im Vertrag) |
 | GET | /api/pricing/:locationId | Preise für Standort |
 | GET | /api/availability | Verfügbarkeit prüfen |
 | POST | /api/bookings | Neue Buchung erstellen |
