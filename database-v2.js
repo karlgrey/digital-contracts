@@ -267,7 +267,8 @@ const checkAndMigrateBookings = () => {
       'owner_user_agent TEXT',
       'invite_token_id INTEGER',
       'idempotency_key TEXT',
-      'cancellation_token TEXT'
+      'cancellation_token TEXT',
+      'contract_token TEXT'
     ];
 
     for (const col of newColumns) {
@@ -481,9 +482,28 @@ const backfillCancellationTokens = () => {
   }
 };
 
+// Zufallscode für den öffentlichen Vertragslink. ADD COLUMN kann kein UNIQUE,
+// darum erzwingt ein eigener Index die Eindeutigkeit.
+const backfillContractTokens = () => {
+  try {
+    const rows = db.prepare('SELECT id FROM bookings WHERE contract_token IS NULL').all();
+    const update = db.prepare('UPDATE bookings SET contract_token = ? WHERE id = ?');
+    db.transaction(() => {
+      for (const row of rows) {
+        update.run(crypto.randomBytes(32).toString('hex'), row.id);
+      }
+    })();
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_contract_token ON bookings(contract_token)');
+    if (rows.length > 0) console.log(`✓ Backfilled contract_token for ${rows.length} bookings`);
+  } catch (error) {
+    console.error('Backfill contract_token error:', error);
+  }
+};
+
 // Run migrations
 checkAndMigrateBookings();
 backfillCancellationTokens();
+backfillContractTokens();
 migrateLocationsAccessCode();
 migrateCompaniesEmail();
 ensureDefaultSettings();

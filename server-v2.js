@@ -16,10 +16,15 @@ const validators = require('./validation');
 const pricing = require('./pricing');
 const mailer = require('./email');
 const cancellation = require('./cancellation');
+const contractLink = require('./contract-link');
 const { renderSVGSignature } = require('./pdf-utils');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Caddy läuft auf demselben Host: X-Forwarded-For nur von localhost glauben.
+// Betrifft req.ip und damit Audit-Log, Unterschriften-IP und Rate-Limits.
+app.set('trust proxy', 'loopback');
 
 // ==================== MIDDLEWARE ====================
 
@@ -59,7 +64,7 @@ app.use((req, res, next) => {
   res.on('finish', () => {
     const duration = Date.now() - start;
     if (duration > 1000) {
-      console.log(`[SLOW] ${req.method} ${req.path} - ${duration}ms`);
+      console.log(`[SLOW] ${req.method} ${contractLink.maskContractToken(req.path)} - ${duration}ms`);
     }
   });
   next();
@@ -510,8 +515,8 @@ app.post('/api/bookings', validators.createBooking, (req, res) => {
         template_id, template_version, terms_hash,
         customer_signature_image, customer_signature_svg,
         customer_signature_date, customer_signer_ip, customer_user_agent,
-        status, idempotency_key, cancellation_token
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, 'pending_owner_signature', ?, ?)
+        status, idempotency_key, cancellation_token, contract_token
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, 'pending_owner_signature', ?, ?, ?)
     `);
 
     const result = stmt.run(
@@ -541,7 +546,8 @@ app.post('/api/bookings', validators.createBooking, (req, res) => {
       clientIp,
       userAgent,
       idempotencyKey ? String(idempotencyKey) : null,
-      cancellation.generateCancellationToken()
+      cancellation.generateCancellationToken(),
+      contractLink.generateContractToken()
     );
 
     // Increment discount usage if applicable
@@ -592,9 +598,32 @@ app.post('/api/bookings', validators.createBooking, (req, res) => {
   }
 });
 
-// GET Contract Preview (HTML)
-app.get('/api/contract-preview/:bookingId', validators.bookingIdParam, (req, res) => {
+// ==================== CONTRACT ACCESS ====================
+// Zwei Wege zum Vertrag: der Link mit Zufallscode (öffentlich) oder die
+// Buchungsnummer (nur mit Admin-Login, die Nummern sind fortlaufend).
+
+const CONTRACT_ERROR = 'Der Vertrag konnte nicht geladen werden.';
+const CONTRACT_NOT_FOUND = 'Vertrag nicht gefunden.';
+
+const setContractHeaders = (res) => {
+  // Die Adresse enthält den Zufallscode: nicht cachen, nicht indexieren, nicht als Referrer weitergeben
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  // Die Vorschau gibt Kundeneingaben (Name, Unterschrift-SVG) aus, Skripte braucht sie nicht
+  res.setHeader('Content-Security-Policy', "script-src 'none'");
+};
+
+const auditContractAccess = (req, action, bookingId) => {
+  auth.logAudit(db, req.user?.role || 'link', action, 'booking', bookingId,
+    { via: req.user ? 'login' : 'token' }, req.ip, req.get('user-agent'));
+};
+
+// getBookingId läuft im try, damit auch ein DB-Fehler beim Nachschlagen nur die feste Meldung zeigt
+const sendContractPreview = (getBookingId) => (req, res) => {
+  setContractHeaders(res);
   try {
+    const bookingId = getBookingId(req);
     const booking = db.prepare(`
       SELECT
         b.*,
@@ -622,10 +651,10 @@ app.get('/api/contract-preview/:bookingId', validators.bookingIdParam, (req, res
       JOIN vehicle_types vt ON b.vehicle_type_id = vt.id
       LEFT JOIN contract_templates ct ON b.template_id = ct.id
       WHERE b.id = ?
-    `).get(req.params.bookingId);
+    `).get(bookingId);
 
     if (!booking) {
-      return res.status(404).send('<h1>Booking not found</h1>');
+      return res.status(404).send(`<h1>${CONTRACT_NOT_FOUND}</h1>`);
     }
 
     // Prepare template data
@@ -796,28 +825,46 @@ app.get('/api/contract-preview/:bookingId', validators.bookingIdParam, (req, res
 </html>
     `;
 
+    auditContractAccess(req, 'contract_viewed', booking.id);
+
     res.send(fullHtml);
   } catch (error) {
     console.error('Contract preview error:', error);
-    res.status(500).send(`<h1>Error</h1><p>${error.message}</p>`);
+    res.status(500).send(`<h1>${CONTRACT_ERROR}</h1>`);
   }
-});
+};
 
-// Download PDF Contract (same as before but with enhanced data)
-app.get('/api/contract/:bookingId', validators.bookingIdParam, async (req, res) => {
+const sendContractPDF = (getBookingId) => async (req, res) => {
+  setContractHeaders(res);
   try {
-    const { pdfBuffer, booking } = await generateContractPDFBuffer(req.params.bookingId);
+    const bookingId = getBookingId(req);
+    if (!bookingId || !getBookingForContract(bookingId)) {
+      return res.status(404).json({ error: CONTRACT_NOT_FOUND });
+    }
 
-    auth.logAudit(db, 'system', 'pdf_generated', 'booking', booking.id, null, req.ip, req.get('user-agent'));
+    const { pdfBuffer, booking } = await generateContractPDFBuffer(bookingId);
+
+    auditContractAccess(req, 'pdf_generated', booking.id);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="vertrag_${booking.id}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     console.error('PDF Error:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: CONTRACT_ERROR });
   }
-});
+};
+
+const idFromToken = (req) => contractLink.getBookingIdByContractToken(db, req.params.token);
+const idFromNumber = (req) => req.params.bookingId;
+
+// Öffentlich: Link mit Zufallscode
+app.get('/api/contract-preview/t/:token', sendContractPreview(idFromToken));
+app.get('/api/contract/t/:token', sendContractPDF(idFromToken));
+
+// Nur mit Admin-Login: Buchungsnummer
+app.get('/api/contract-preview/:bookingId', auth.requireAuth, validators.bookingIdParam, sendContractPreview(idFromNumber));
+app.get('/api/contract/:bookingId', auth.requireAuth, validators.bookingIdParam, sendContractPDF(idFromNumber));
 
 // ==================== ADMIN API ====================
 
