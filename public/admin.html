@@ -822,18 +822,19 @@
                         <td><span class="status-badge ${statusClass}">${statusLabel}</span></td>
                         <td>
                             ${booking.status === 'pending_owner_signature' ? `
-                                <button class="action-btn" onclick="viewContractPreview(${booking.id})">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
                                 <button class="action-btn" onclick="openSignatureModal(${booking.id})">Unterschreiben</button>
                             ` : ''}
                             ${booking.status === 'completed' ? `
-                                <button class="action-btn" onclick="viewContractPreview(${booking.id})">Vertrag ansehen</button>
-                                <button class="action-btn" onclick="downloadContract(${booking.id})">PDF herunterladen</button>
+                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="downloadContract('${booking.contract_token}')">PDF herunterladen</button>
                                 <button class="action-btn" onclick="openCancelModal(${booking.id})" style="background:#e67e22;">Vertrag kündigen</button>
                             ` : ''}
                             ${booking.status === 'terminated' ? `
-                                <button class="action-btn" onclick="viewContractPreview(${booking.id})">Vertrag ansehen</button>
-                                <button class="action-btn" onclick="downloadContract(${booking.id})">PDF herunterladen</button>
+                                <button class="action-btn" onclick="viewContractPreview('${booking.contract_token}')">Vertrag ansehen</button>
+                                <button class="action-btn" onclick="downloadContract('${booking.contract_token}')">PDF herunterladen</button>
                             ` : ''}
+                            <button class="action-btn" onclick="copyContractLink('${booking.contract_token}')">Vertragslink kopieren</button>
                             <button class="action-btn" onclick="deleteBooking(${booking.id})" style="background:#ff6b6b;">Löschen</button>
                         </td>
                     `;
@@ -844,14 +845,31 @@
             }
         }
 
-        // View contract preview (HTML)
-        function viewContractPreview(bookingId) {
-            window.open(`/api/contract-preview/${bookingId}`, '_blank');
+        // Verträge öffnen über den Link mit Zufallscode: ein neuer Tab schickt den
+        // Admin-Token nicht mit, die Adressen mit Buchungsnummer antworten dort mit 401.
+        function viewContractPreview(contractToken) {
+            window.open(`/api/contract-preview/t/${contractToken}`, '_blank');
         }
 
         // Download contract (PDF) - only for completed bookings
-        function downloadContract(bookingId) {
-            window.open(`/api/contract/${bookingId}`, '_blank');
+        function downloadContract(contractToken) {
+            window.open(`/api/contract/t/${contractToken}`, '_blank');
+        }
+
+        // Link zum Vertrags-PDF für den Mieter. prompt() zeigt ihn an und dient
+        // zugleich als Weg zum Kopieren, falls die Zwischenablage gesperrt ist.
+        async function copyContractLink(contractToken) {
+            const url = `${window.location.origin}/api/contract/t/${contractToken}`;
+            let copied = false;
+            try {
+                await navigator.clipboard.writeText(url);
+                copied = true;
+            } catch (error) {
+                console.error('Failed to copy:', error);
+            }
+            prompt(copied
+                ? 'Vertragslink kopiert. Wer den Link hat, kann den Vertrag ohne Login öffnen:'
+                : 'Bitte den Vertragslink manuell kopieren. Wer ihn hat, kann den Vertrag ohne Login öffnen:', url);
         }
 
         // Delete booking

@@ -68,3 +68,50 @@ test('bookings-Migration auf Alt-DB laeuft ohne "Error adding column"', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('bookings-Migration vergibt jeder vorhandenen Buchung einen eindeutigen contract_token', () => {
+  const dir = setupLegacyDb();
+  const dbFile = path.join(dir, 'stellplatz.db');
+  const initDb = () => {
+    const run = spawnSync(process.execPath, ['-e', "require('./database-v2.js')"], { cwd: dir, encoding: 'utf8' });
+    assert.strictEqual(run.status, 0, run.stderr);
+    assert.strictEqual(run.stderr, '');
+  };
+  const readTokens = () => {
+    const db = new Database(dbFile, { readonly: true });
+    const rows = db.prepare('SELECT id, contract_token FROM bookings ORDER BY id').all();
+    db.close();
+    return rows;
+  };
+  try {
+    const legacy = new Database(dbFile);
+    const copy = legacy.prepare(`
+      INSERT INTO bookings (location_id, vehicle_type_id, category, first_name, last_name,
+        address, email, start_date, end_date, monthly_price, caution)
+      SELECT location_id, vehicle_type_id, category, first_name, last_name,
+        address, email, start_date, end_date, monthly_price, caution FROM bookings WHERE id = 1
+    `);
+    for (let i = 0; i < 3; i++) copy.run();
+    legacy.close();
+
+    initDb();
+    const first = readTokens();
+    assert.strictEqual(first.length, 4);
+    for (const row of first) assert.match(row.contract_token, /^[0-9a-f]{64}$/);
+    assert.strictEqual(new Set(first.map(r => r.contract_token)).size, 4);
+
+    // Zweiter Start: verschickte Links bleiben gueltig
+    initDb();
+    assert.deepStrictEqual(readTokens(), first);
+
+    // Eindeutigkeit erzwingt die Datenbank
+    const db = new Database(dbFile);
+    assert.throws(
+      () => db.prepare('UPDATE bookings SET contract_token = ? WHERE id = 2').run(first[0].contract_token),
+      /UNIQUE/
+    );
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

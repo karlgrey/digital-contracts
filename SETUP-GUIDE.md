@@ -218,8 +218,8 @@ Oder im Admin-Panel unter Vertragsvorlagen bearbeiten.
 | GET | /api/pricing/:locationId | Preise für Standort |
 | GET | /api/availability | Verfügbarkeit prüfen |
 | POST | /api/bookings | Neue Buchung erstellen |
-| GET | /api/contract-preview/:id | Vertragsvorschau (HTML) |
-| GET | /api/contract/:id | Vertrag als PDF |
+| GET | /api/contract-preview/t/:token | Vertragsvorschau (HTML) über Zufallscode (`bookings.contract_token`) |
+| GET | /api/contract/t/:token | Vertrag als PDF über Zufallscode |
 | GET | /api/invite/:token | Invite-Token einlösen |
 | POST | /api/cancellation/:token/verify | Kündigung: Token prüfen, Buchungsdetails zurückgeben |
 | POST | /api/cancellation/:token/submit | Kündigung einreichen und Bestätigungsmail versenden |
@@ -230,6 +230,8 @@ Oder im Admin-Panel unter Vertragsvorlagen bearbeiten.
 |---|---|---|
 | POST | /api/admin/auth/login | Login |
 | POST | /api/admin/auth/logout | Logout |
+| GET | /api/contract-preview/:bookingId | Vertragsvorschau (HTML) über Buchungsnummer |
+| GET | /api/contract/:bookingId | Vertrag als PDF über Buchungsnummer |
 | GET | /api/admin/dashboard | Dashboard-Stats |
 | GET | /api/admin/bookings | Buchungen (mit Filtern) |
 | GET | /api/admin/bookings/export.csv | CSV-Export |

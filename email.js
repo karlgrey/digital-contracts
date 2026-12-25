@@ -1,4 +1,5 @@
 const { Resend } = require('resend');
+const { contractPdfUrl } = require('./contract-link');
 
 let resend;
 const getResend = () => {
@@ -111,6 +112,7 @@ const sendContractCompleted = async (booking, pdfBuffer, companyEmail) => {
           <p>Hallo ${booking.first_name} ${booking.last_name},</p>
           <p>Ihr Stellplatzmietvertrag #${booking.id} wurde von beiden Parteien unterzeichnet und ist damit abgeschlossen.</p>
           <p>Den vollständigen Vertrag finden Sie als PDF im Anhang.</p>
+          ${booking.contract_token ? `<p>Sie können ihn auch jederzeit über Ihren persönlichen Link abrufen: <a href="${contractPdfUrl(booking.contract_token)}">Vertrag herunterladen</a>. Bitte geben Sie den Link nicht weiter, er öffnet den Vertrag ohne Anmeldung.</p>` : ''}
           <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; color: #666;">Standort</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${booking.location_name}</td></tr>
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; color: #666;">Mietbeginn</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${new Date(booking.start_date).toLocaleDateString('de-DE', { day: '2-digit', month: 'long', year: 'numeric' })}</td></tr>
